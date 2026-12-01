@@ -1,0 +1,675 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>RSVP Speed Reader</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- JSZip for EPUB parsing -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+    <!-- FontAwesome for Icons -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=Merriweather:wght@400;700&family=Roboto+Mono:wght@400;700&display=swap');
+
+        /* Custom Range Slider Styling */
+        input[type=range] {
+            -webkit-appearance: none; 
+            background: transparent; 
+        }
+        input[type=range]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            height: 16px;
+            width: 16px;
+            border-radius: 50%;
+            background: #3b82f6;
+            margin-top: -6px;
+            cursor: pointer;
+        }
+        input[type=range]::-webkit-slider-runnable-track {
+            width: 100%;
+            height: 4px;
+            cursor: pointer;
+            background: #4b5563;
+            border-radius: 2px;
+        }
+
+        /* Focus Guides Base Styles - Positioning is now handled by JS */
+        .focus-guide {
+            position: absolute;
+            background-color: #374151; /* gray-700 */
+            transition: all 0.05s ease-out; /* Smooth but fast transition */
+            z-index: 0;
+            pointer-events: none;
+        }
+
+        .focus-guide-vertical {
+            width: 2px;
+            height: 60px; /* 12px * 5 */
+            left: 50%;
+            transform: translateX(-50%);
+        }
+
+        /* The Grid Trick for Perfect OORP Alignment */
+        .rsvp-container {
+            display: grid;
+            grid-template-columns: 1fr auto 1fr;
+            align-items: baseline;
+            width: 100%;
+            user-select: none;
+            position: relative;
+            z-index: 10;
+        }
+        /* Inner spans help us measure width */
+        .rsvp-left { text-align: right; white-space: pre; }
+        .rsvp-pivot { text-align: center; color: #ef4444; font-weight: bold; }
+        .rsvp-right { text-align: left; white-space: pre; }
+        
+        /* Hide scrollbars for the file list */
+        .scrollbar-hide::-webkit-scrollbar {
+            display: none;
+        }
+        .scrollbar-hide {
+            -ms-overflow-style: none;
+            scrollbar-width: none;
+        }
+    </style>
+</head>
+<body class="bg-black text-gray-200 font-sans h-screen flex flex-col overflow-hidden">
+
+    <!-- Top Bar -->
+    <header class="bg-gray-800 border-b border-gray-700 p-4 flex justify-between items-center z-10">
+        <div class="flex items-center gap-3">
+            <div class="w-8 h-8 bg-blue-600 rounded flex items-center justify-center">
+                <i class="fa-solid fa-bolt text-white"></i>
+            </div>
+            <h1 class="font-bold text-lg tracking-tight">RSVP Speed Reader</h1>
+        </div>
+        
+        <div class="flex items-center gap-4">
+            <div class="flex flex-col items-end mr-2">
+                 <span id="bookTitleDisplay" class="text-xs text-gray-400 hidden"></span>
+            </div>
+            <button id="saveProgressBtn" class="hidden text-xs bg-gray-700 hover:bg-gray-600 text-gray-300 px-3 py-1.5 rounded transition-colors" title="Download progress file">
+                <i class="fa-solid fa-floppy-disk mr-1"></i> Save Progress
+            </button>
+
+            <label for="fileInput" class="cursor-pointer bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded-md text-sm font-medium transition-colors flex items-center gap-2">
+                <i class="fa-solid fa-folder-open"></i> Open EPUB (+TXT)
+            </label>
+            <input type="file" id="fileInput" accept=".epub,.txt" multiple class="hidden">
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 flex flex-col relative">
+        
+        <!-- Loading Overlay -->
+        <div id="loadingOverlay" class="absolute inset-0 bg-black/90 z-50 flex flex-col items-center justify-center hidden">
+            <div class="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-500 mb-4"></div>
+            <p id="loadingText" class="text-blue-400 font-medium">Processing...</p>
+        </div>
+
+        <!-- Start Screen / Empty State -->
+        <div id="startScreen" class="absolute inset-0 flex flex-col items-center justify-center text-center p-6 z-0">
+            <div class="bg-gray-800 p-8 rounded-xl max-w-lg w-full border border-gray-700 shadow-2xl">
+                <i class="fa-solid fa-upload text-4xl text-gray-600 mb-4"></i>
+                <h2 class="text-xl font-semibold mb-2 text-white">Load Book</h2>
+                <p class="text-gray-400 mb-6 text-sm">
+                    Select an <strong>.epub</strong> file.<br>
+                    To resume, select <strong>both</strong> the .epub and your saved <strong>.txt</strong> progress file.
+                </p>
+                <button onclick="document.getElementById('fileInput').click()" class="w-full bg-gray-700 hover:bg-gray-600 text-gray-200 py-3 rounded-lg font-medium transition-colors">Select Files</button>
+            </div>
+        </div>
+
+        <!-- Reader Area -->
+        <div id="readerArea" class="hidden flex-1 flex flex-col items-center w-full max-w-5xl mx-auto px-4 pt-8">
+            
+            <!-- Progress Bar Top -->
+            <div class="w-full mb-16 flex items-center gap-3 text-xs text-gray-500 font-mono">
+                <span id="currentTime">0:00</span>
+                <div class="flex-1 h-1.5 bg-gray-800 rounded-full overflow-hidden cursor-pointer group border border-gray-700" id="progressBarContainer">
+                    <div id="progressBar" class="h-full bg-blue-600 w-0 group-hover:bg-blue-500 transition-all duration-75"></div>
+                </div>
+                <span id="timeLeft">0:00</span>
+                <span id="percentageDisplay" class="w-12 text-right">0%</span>
+            </div>
+
+            <!-- The RSVP Display -->
+            <div class="flex-1 flex flex-col justify-center w-full">
+                <div id="displayContainer" class="relative w-full h-60 flex items-center justify-center mb-8">
+                    <!-- Visual Guides (Dynamic) -->
+                    <div id="guideTop" class="focus-guide focus-guide-vertical"></div>
+                    <div id="guideBottom" class="focus-guide focus-guide-vertical"></div>
+
+                    <!-- Word Container -->
+                    <div id="wordDisplay" class="rsvp-container text-5xl text-gray-100 font-sans">
+                        <!-- Default State -->
+                        <div class="rsvp-left"><span id="spanLeft">Ready</span></div>
+                        <div class="rsvp-pivot"><span id="spanPivot">?</span></div>
+                        <div class="rsvp-right"><span id="spanRight"></span></div>
+                    </div>
+                </div>
+
+                <!-- Context (Previous/Next words faint) -->
+                <div id="contextDisplay" class="h-8 text-center text-gray-600 text-sm font-medium opacity-0 transition-opacity duration-300">
+                    Context preview
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Controls Bar -->
+        <div id="controlsBar" class="bg-gray-800 border-t border-gray-700 p-6 z-20 hidden">
+            <div class="max-w-7xl mx-auto flex flex-col md:flex-row items-center justify-between gap-10">
+                
+                <!-- Playback Controls -->
+                <div class="flex items-center gap-6 order-2 md:order-1 flex-shrink-0">
+                    <button id="rewindBtn" class="text-gray-400 hover:text-white transition-colors" title="Back 10 words">
+                        <i class="fa-solid fa-backward fa-lg"></i>
+                    </button>
+                    <button id="playPauseBtn" class="w-16 h-16 bg-blue-600 hover:bg-blue-500 text-white rounded-full flex items-center justify-center text-2xl shadow-lg transition-transform transform active:scale-95 focus:outline-none focus:ring-2 focus:ring-blue-400">
+                        <i class="fa-solid fa-play ml-1"></i>
+                    </button>
+                    <button id="restartBtn" class="text-gray-400 hover:text-white transition-colors" title="Restart">
+                        <i class="fa-solid fa-rotate-left fa-lg"></i>
+                    </button>
+                </div>
+
+                <!-- Settings -->
+                <div class="flex flex-wrap items-center justify-center gap-16 order-1 md:order-2 w-full md:w-auto">
+                    
+                    <!-- WPM Control -->
+                    <div class="flex flex-col items-center w-40">
+                        <label class="text-xs text-gray-500 font-semibold mb-2 tracking-wider">SPEED</label>
+                        <div class="flex items-center gap-3 w-full">
+                            <i class="fa-solid fa-gauge-high text-gray-600 text-xs"></i>
+                            <input type="range" id="wpmInput" min="60" max="660" step="10" value="300" class="flex-1">
+                            <span id="wpmValue" class="text-sm font-mono text-blue-400 w-10 text-right">300</span>
+                        </div>
+                    </div>
+
+                    <!-- Font Size Control -->
+                    <div class="flex flex-col items-center w-32">
+                        <label class="text-xs text-gray-500 font-semibold mb-2 tracking-wider">SIZE</label>
+                        <div class="flex items-center gap-3 w-full">
+                            <i class="fa-solid fa-text-height text-gray-600 text-xs"></i>
+                            <input type="range" id="sizeInput" min="20" max="100" step="4" value="48" class="flex-1">
+                        </div>
+                    </div>
+
+                    <!-- Chunk Size Control -->
+                    <div class="flex flex-col items-center">
+                        <label class="text-xs text-gray-500 font-semibold mb-2 tracking-wider">CHUNK</label>
+                        <select id="chunkInput" class="bg-gray-700 text-sm text-gray-200 py-1 px-3 rounded border border-gray-600 focus:outline-none focus:border-blue-500 cursor-pointer">
+                            <option value="1">1 Word</option>
+                            <option value="2">2 Words</option>
+                            <option value="3">3 Words</option>
+                        </select>
+                    </div>
+
+                     <!-- Font Family -->
+                     <div class="flex flex-col items-center">
+                        <label class="text-xs text-gray-500 font-semibold mb-2 tracking-wider">FONT</label>
+                        <select id="fontInput" class="bg-gray-700 text-sm text-gray-200 py-1 px-3 rounded border border-gray-600 focus:outline-none focus:border-blue-500 cursor-pointer">
+                            <option value="Inter, sans-serif">Sans</option>
+                            <option value="Merriweather, serif">Serif</option>
+                            <option value="Roboto Mono, monospace">Mono</option>
+                        </select>
+                    </div>
+
+                </div>
+            </div>
+        </div>
+
+    </main>
+
+    <script>
+        // --- State Management ---
+        const state = {
+            words: [], // Array of strings
+            currentIndex: 0,
+            isPlaying: false,
+            wpm: 300,
+            chunkSize: 1,
+            fontSize: 48,
+            fontFamily: 'Inter, sans-serif',
+            currentFileName: 'book',
+            timerId: null
+        };
+
+        // --- Elements ---
+        const els = {
+            fileInput: document.getElementById('fileInput'),
+            loadingOverlay: document.getElementById('loadingOverlay'),
+            loadingText: document.getElementById('loadingText'),
+            startScreen: document.getElementById('startScreen'),
+            readerArea: document.getElementById('readerArea'),
+            controlsBar: document.getElementById('controlsBar'),
+            wordDisplay: document.getElementById('wordDisplay'),
+            playPauseBtn: document.getElementById('playPauseBtn'),
+            wpmInput: document.getElementById('wpmInput'),
+            wpmValue: document.getElementById('wpmValue'),
+            sizeInput: document.getElementById('sizeInput'),
+            fontInput: document.getElementById('fontInput'),
+            chunkInput: document.getElementById('chunkInput'),
+            progressBar: document.getElementById('progressBar'),
+            progressBarContainer: document.getElementById('progressBarContainer'),
+            percentageDisplay: document.getElementById('percentageDisplay'),
+            rewindBtn: document.getElementById('rewindBtn'),
+            restartBtn: document.getElementById('restartBtn'),
+            contextDisplay: document.getElementById('contextDisplay'),
+            currentTime: document.getElementById('currentTime'),
+            timeLeft: document.getElementById('timeLeft'),
+            saveProgressBtn: document.getElementById('saveProgressBtn'),
+            bookTitleDisplay: document.getElementById('bookTitleDisplay'),
+            
+            // Guides
+            guideTop: document.getElementById('guideTop'),
+            guideBottom: document.getElementById('guideBottom'),
+            displayContainer: document.getElementById('displayContainer')
+        };
+
+        // --- Event Listeners ---
+        els.fileInput.addEventListener('change', handleFileSelect);
+        els.playPauseBtn.addEventListener('click', togglePlay);
+        els.wpmInput.addEventListener('input', (e) => updateSetting('wpm', parseInt(e.target.value)));
+        els.sizeInput.addEventListener('input', (e) => updateSetting('fontSize', parseInt(e.target.value)));
+        els.fontInput.addEventListener('change', (e) => updateSetting('fontFamily', e.target.value));
+        els.chunkInput.addEventListener('change', (e) => updateSetting('chunkSize', parseInt(e.target.value)));
+        els.rewindBtn.addEventListener('click', () => jump(-10));
+        els.restartBtn.addEventListener('click', () => jump(-state.currentIndex));
+        els.saveProgressBtn.addEventListener('click', saveProgress);
+        
+        els.progressBarContainer.addEventListener('click', (e) => {
+            if (state.words.length === 0) return;
+            const rect = els.progressBarContainer.getBoundingClientRect();
+            const pos = (e.clientX - rect.left) / rect.width;
+            const newIndex = Math.floor(pos * state.words.length);
+            jump(newIndex - state.currentIndex);
+        });
+
+        // Keyboard shortcuts
+        document.addEventListener('keydown', (e) => {
+            if (state.words.length === 0) return;
+            if (e.code === 'Space') {
+                e.preventDefault();
+                togglePlay();
+            } else if (e.code === 'ArrowLeft') {
+                jump(-10);
+            } else if (e.code === 'ArrowRight') {
+                jump(10);
+            }
+        });
+
+        // Resize observer to update guides when window resizes
+        new ResizeObserver(() => updateGuides()).observe(els.displayContainer);
+
+        // --- Logic ---
+
+        function updateSetting(key, value) {
+            state[key] = value;
+            
+            // UI Updates based on setting
+            if (key === 'wpm') els.wpmValue.textContent = value;
+            if (key === 'fontSize') els.wordDisplay.style.fontSize = `${value}px`;
+            if (key === 'fontFamily') els.wordDisplay.style.fontFamily = value;
+            
+            // If changing chunk size, we need to re-render current state immediately
+            if (key === 'chunkSize') renderWord();
+            
+            // If changing font stuff, we must update guides position
+            if (key === 'fontSize' || key === 'fontFamily') {
+                // Wait for next frame for layout to settle
+                requestAnimationFrame(updateGuides);
+            }
+        }
+
+        function togglePlay() {
+            if (state.words.length === 0) return;
+            
+            state.isPlaying = !state.isPlaying;
+            updatePlayButton();
+            
+            if (state.isPlaying) {
+                loop();
+            } else {
+                clearTimeout(state.timerId);
+            }
+        }
+
+        function updatePlayButton() {
+            const icon = els.playPauseBtn.querySelector('i');
+            if (state.isPlaying) {
+                icon.className = 'fa-solid fa-pause';
+                els.contextDisplay.style.opacity = '0'; 
+            } else {
+                icon.className = 'fa-solid fa-play ml-1';
+                els.contextDisplay.style.opacity = '1';
+                updateContext();
+            }
+        }
+
+        function jump(delta) {
+            let newIndex = state.currentIndex + delta;
+            if (newIndex < 0) newIndex = 0;
+            if (newIndex >= state.words.length) newIndex = state.words.length - 1;
+            
+            state.currentIndex = newIndex;
+            renderWord();
+            updateProgress();
+            
+            if (!state.isPlaying) updateContext();
+        }
+
+        function calculateDelay(word) {
+            const baseDelay = 60000 / state.wpm;
+            let factor = 1.0;
+            if (!word) return baseDelay;
+
+            // Simple heuristic factors
+            if (word.length > 8) factor = 1.2;
+            if (word.length > 12) factor = 1.4;
+
+            const lastChar = word.slice(-1);
+            if (lastChar === '.') factor = 2.0;
+            else if (lastChar === ',') factor = 1.5;
+            else if (lastChar === ';') factor = 1.6;
+            else if (lastChar === '?') factor = 2.0;
+            else if (lastChar === '!') factor = 2.0;
+
+            return baseDelay * factor * state.chunkSize;
+        }
+
+        function loop() {
+            if (!state.isPlaying) return;
+            if (state.currentIndex >= state.words.length) {
+                state.isPlaying = false;
+                updatePlayButton();
+                return;
+            }
+
+            const currentChunkWords = state.words.slice(state.currentIndex, state.currentIndex + state.chunkSize);
+            renderWord(currentChunkWords);
+            updateProgress();
+
+            const delay = calculateDelay(currentChunkWords[currentChunkWords.length - 1]);
+
+            state.timerId = setTimeout(() => {
+                state.currentIndex += state.chunkSize;
+                loop();
+            }, delay);
+        }
+
+        // --- RSVP Rendering Algorithm (OORP) ---
+        
+        function getPivotIndex(length) {
+            if (length === 1) return 0;
+            if (length >= 2 && length <= 5) return 1;
+            if (length >= 6 && length <= 9) return 2;
+            if (length >= 10 && length <= 13) return 3;
+            return 4; 
+        }
+
+        function renderWord(chunkWords) {
+            if (!chunkWords) {
+                chunkWords = state.words.slice(state.currentIndex, state.currentIndex + state.chunkSize);
+            }
+            if (chunkWords.length === 0) return;
+
+            let leftPart, pivotChar, rightPart;
+
+            if (state.chunkSize > 1) {
+                // Centered chunk logic
+                const text = chunkWords.join(' ');
+                // Treat whole chunk as "pivot" for simplicity in grid, 
+                // but we might want to split it to keep guides accurate.
+                // For now, put it all in pivot slot? No, pivot slot is center.
+                // Better: Empty left/right, put text in pivot, color inherit.
+                leftPart = "";
+                pivotChar = text;
+                rightPart = "";
+                // To support guides wrapping, we need to know width.
+                // The structure below supports this.
+                els.wordDisplay.innerHTML = `
+                    <div class="rsvp-left"><span id="spanLeft">${leftPart}</span></div>
+                    <div class="rsvp-pivot" style="color: inherit;"><span id="spanPivot">${pivotChar}</span></div>
+                    <div class="rsvp-right"><span id="spanRight">${rightPart}</span></div>
+                `;
+            } else {
+                // OORP Logic
+                const word = chunkWords[0];
+                const pivotIdx = getPivotIndex(word.length);
+                
+                leftPart = word.substring(0, pivotIdx);
+                pivotChar = word.substring(pivotIdx, pivotIdx + 1);
+                rightPart = word.substring(pivotIdx + 1);
+
+                els.wordDisplay.innerHTML = `
+                    <div class="rsvp-left"><span id="spanLeft">${leftPart}</span></div>
+                    <div class="rsvp-pivot"><span id="spanPivot">${pivotChar}</span></div>
+                    <div class="rsvp-right"><span id="spanRight">${rightPart}</span></div>
+                `;
+            }
+
+            // After rendering DOM, update the guide positions to wrap the new word
+            // We use requestAnimationFrame to ensure layout is done
+            // However, loop() is fast, so we calculate synchronously if possible.
+            // Layout thrashing is minimal here.
+            updateGuides();
+        }
+
+        function updateGuides() {
+            const spanLeft = document.getElementById('spanLeft');
+            const spanPivot = document.getElementById('spanPivot');
+            const spanRight = document.getElementById('spanRight');
+
+            if (!spanLeft || !spanPivot || !spanRight) return;
+
+            // Measure widths
+            const leftW = spanLeft.offsetWidth;
+            const pivotW = spanPivot.offsetWidth;
+            const rightW = spanRight.offsetWidth;
+            const pivotH = spanPivot.offsetHeight; // Font height approx
+
+            // Calculate Padding (Equal distance)
+            // User requested distance between top, bottom, left, right be equal.
+            // Let's use a factor of fontSize.
+            const padding = state.fontSize * 0.5;
+
+            // Dimensions of the guides (for centering the lines themselves)
+            // Vertical lines are 60px high. Horizontal 120px wide.
+            // We want the *gap* to be the padding.
+            
+            // Top Guide (Vertical Line)
+            // Position: Center X. Bottom edge touches (Top of Word + Padding).
+            // Word Top is roughly pivot center Y - height/2.
+            // Actually, we are centering lines relative to the container center.
+            // The container center aligns with the Pivot center (due to grid).
+            
+            const halfHeight = pivotH / 2;
+            const halfPivotW = pivotW / 2;
+            
+            // Top Guide
+            // 'bottom' of the line should be at (CenterY - halfHeight - padding)
+            // css 'top' = 50% - halfHeight - padding - line_height
+            els.guideTop.style.top = `calc(50% - ${halfHeight}px - ${padding}px - 60px)`;
+            
+            // Bottom Guide
+            // 'top' of the line should be at (CenterY + halfHeight + padding)
+            els.guideBottom.style.top = `calc(50% + ${halfHeight}px + ${padding}px)`;
+        }
+
+        function updateProgress() {
+            const percent = ((state.currentIndex / state.words.length) * 100).toFixed(1);
+            els.progressBar.style.width = `${percent}%`;
+            els.percentageDisplay.innerText = `${Math.floor(percent)}%`;
+
+            // Time estimate
+            const remainingWords = state.words.length - state.currentIndex;
+            const minsRemaining = Math.floor(remainingWords / state.wpm);
+            const secsRemaining = Math.floor(((remainingWords % state.wpm) / state.wpm) * 60);
+            els.timeLeft.innerText = `-${minsRemaining}:${secsRemaining.toString().padStart(2, '0')}`;
+            
+            const minsPassed = Math.floor(state.currentIndex / state.wpm);
+            const secsPassed = Math.floor(((state.currentIndex % state.wpm) / state.wpm) * 60);
+            els.currentTime.innerText = `${minsPassed}:${secsPassed.toString().padStart(2, '0')}`;
+        }
+
+        function updateContext() {
+            const start = Math.max(0, state.currentIndex - 3);
+            const end = Math.min(state.words.length, state.currentIndex + 4);
+            const contextStr = state.words.slice(start, end).join(' ');
+            els.contextDisplay.innerText = contextStr;
+        }
+
+        function saveProgress() {
+            const filename = state.currentFileName.replace('.epub', '') + '.txt';
+            const progressData = {
+                filename: state.currentFileName,
+                index: state.currentIndex,
+                timestamp: new Date().toISOString()
+            };
+            const blob = new Blob([JSON.stringify(progressData, null, 2)], { type: 'text/plain' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+        }
+
+        async function handleFileSelect(event) {
+            const files = event.target.files;
+            if (files.length === 0) return;
+
+            let epubFile = null;
+            let txtFile = null;
+
+            for (let i = 0; i < files.length; i++) {
+                if (files[i].name.toLowerCase().endsWith('.epub')) {
+                    epubFile = files[i];
+                } else if (files[i].name.toLowerCase().endsWith('.txt')) {
+                    txtFile = files[i];
+                }
+            }
+
+            if (!epubFile) {
+                alert("Please select at least an EPUB file.");
+                return;
+            }
+
+            els.startScreen.classList.add('hidden');
+            els.loadingOverlay.classList.remove('hidden');
+            state.isPlaying = false;
+            clearTimeout(state.timerId);
+
+            try {
+                state.currentFileName = epubFile.name;
+                els.bookTitleDisplay.innerText = epubFile.name;
+                els.bookTitleDisplay.classList.remove('hidden');
+                
+                await parseEpub(epubFile);
+
+                if (txtFile) {
+                    els.loadingText.innerText = "Restoring progress...";
+                    const text = await txtFile.text();
+                    try {
+                        const progress = JSON.parse(text);
+                        if (typeof progress.index === 'number') {
+                            state.currentIndex = Math.min(progress.index, state.words.length - 1);
+                        }
+                    } catch (e) {
+                        console.error("Invalid progress file", e);
+                    }
+                }
+
+                els.loadingOverlay.classList.add('hidden');
+                els.readerArea.classList.remove('hidden');
+                els.controlsBar.classList.remove('hidden');
+                els.saveProgressBtn.classList.remove('hidden');
+                renderWord();
+                updateProgress();
+
+            } catch (e) {
+                console.error(e);
+                alert("Error reading EPUB file.");
+                els.loadingOverlay.classList.add('hidden');
+                els.startScreen.classList.remove('hidden');
+            }
+        }
+
+        async function parseEpub(file) {
+            const zip = await JSZip.loadAsync(file);
+            const containerParams = await getZipContent(zip, "META-INF/container.xml");
+            if (!containerParams) throw new Error("Invalid EPUB");
+            
+            const parser = new DOMParser();
+            const containerDoc = parser.parseFromString(containerParams, "text/xml");
+            const opfPath = containerDoc.querySelector("rootfile").getAttribute("full-path");
+            
+            const opfContent = await getZipContent(zip, opfPath);
+            const opfDoc = parser.parseFromString(opfContent, "text/xml");
+            
+            const manifest = {};
+            opfDoc.querySelectorAll("manifest > item").forEach(item => {
+                manifest[item.getAttribute("id")] = item.getAttribute("href");
+            });
+
+            const spineRefs = Array.from(opfDoc.querySelectorAll("spine > itemref"))
+                .map(ref => ref.getAttribute("idref"));
+
+            const opfDir = opfPath.substring(0, opfPath.lastIndexOf('/') + 1);
+
+            let fullText = "";
+            let count = 0;
+            
+            for (const idref of spineRefs) {
+                const href = manifest[idref];
+                if (!href) continue;
+                const fullHref = (opfDir + href); 
+                const zipFile = findFileInZip(zip, fullHref);
+                
+                if (zipFile) {
+                    const htmlContent = await zipFile.async("string");
+                    const htmlDoc = parser.parseFromString(htmlContent, "text/html"); 
+                    const paragraphs = htmlDoc.querySelectorAll("p, h1, h2, h3, h4, h5, li, blockquote");
+                    if (paragraphs.length > 0) {
+                        paragraphs.forEach(p => fullText += p.textContent + " ");
+                    } else {
+                        fullText += htmlDoc.body.textContent + " ";
+                    }
+                }
+                count++;
+                els.loadingText.innerText = `Parsing chapter ${count} of ${spineRefs.length}...`;
+            }
+            processText(fullText);
+        }
+
+        function findFileInZip(zip, path) {
+            if (zip.file(path)) return zip.file(path);
+            const found = Object.keys(zip.files).find(key => key.endsWith(path) || path.endsWith(key));
+            return found ? zip.file(found) : null;
+        }
+
+        async function getZipContent(zip, path) {
+            const file = findFileInZip(zip, path);
+            if (!file) return null;
+            return await file.async("string");
+        }
+
+        function processText(text) {
+            const cleanText = text.replace(/\s+/g, ' ').trim();
+            state.words = cleanText.split(' ');
+            state.currentIndex = 0;
+            state.isPlaying = false;
+        }
+
+    </script>
+</body>
+</html>
